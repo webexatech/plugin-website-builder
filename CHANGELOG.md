@@ -13,4 +13,5 @@ First release.
 - Forms that save into a collection, with signed tokens, honeypot, minimum fill time and rate limiting.
 - Themes, SEO tags, `sitemap.xml` and `robots.txt`.
 - Blank and business starters; site export and import.
+- Publishing checks the publisher's own permissions on the collections a page lists or a form writes to.
 - English and Simplified Chinese.

@@ -153,12 +153,15 @@ In development, the client dev server (port 13000) only forwards `/api`, so open
 
 ## Data and security
 
-- Pages can read any collection **except** the plugin's own, `users`, `roles` and other system collections. Password fields, fields whose names look sensitive (token, secret, password and the like) and hidden fields are never sent. Linked records are reduced to their title fields.
+- Pages can read any collection **except** the plugin's own, `users`, `roles`, file collections, hidden collections and other system collections. Password fields, fields whose names look sensitive (token, secret, password and the like) and hidden fields are never sent. Linked records are reduced to their title fields.
 - Images reach visitors through links signed with the app key (`APP_KEY`): images uploaded in the editor (only by the person who uploaded them) and image fields of records a page shows. Other files cannot be opened by guessing links. If you change `APP_KEY`, upload the editor's images again.
 - Only the fields a published Form block lists are written; anything else in the request is ignored.
 - Rich text is sanitized on the server with a fixed allowlist. Links and image URLs must be `http(s)`, `mailto`, `tel` or site-relative.
 - Pages are served with a strict Content Security Policy (`script-src 'none'`).
 - Admin actions use the ACL snippet `pm.website-builder`. Give it to the roles that may manage websites.
+- Publishing makes data public, so it follows the publisher's own permissions: a page, header or footer that lists records of a collection can only be published by a role that may view all its records (no data scope such as "own records"), and a form only by a role that may create records in its collection. The editor only offers collections the user may view.
+- Custom domains cannot be `localhost`, an IP address, or the app's own host name (the admin's address, `APP_URL` or `API_BASE_URL`).
+- Form rate limits use the visitor's address. `X-Forwarded-For` is only trusted when the request comes from a proxy on the same machine or a private network, and only its last entry is used, so put NocoBase behind exactly one proxy that appends that header.
 
 ## Adding blocks from another plugin
 

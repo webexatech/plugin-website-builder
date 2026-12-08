@@ -17,7 +17,7 @@ import {
   TEMPLATE_FORMAT,
 } from '../common/constants';
 import { registerCoreBlocks } from '../site/blocks';
-import { blockRegistry, BlockRegistry, contentKey } from '../site/registry';
+import { blockRegistry, BlockRegistry, CollectionUse, collectionUses, contentKey } from '../site/registry';
 import { normalizeTheme } from '../site/theme';
 import type { PageDocument } from '../site/types';
 import { isWritableType } from './forms';
@@ -46,9 +46,40 @@ function isPlainObject(value: unknown): value is PlainObject {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
+/** The request a write comes from (NocoBase actions pass it to repository calls as `context`). */
+interface RequestContext {
+  t?: (key: string, options?: PlainObject) => string;
+  state?: { currentRoles?: string[] };
+  host?: string;
+}
+
 interface HookOptions {
   transaction?: Transaction;
-  context?: { t?: (key: string, options?: PlainObject) => string };
+  context?: RequestContext;
+}
+
+/** Hosts a site may never claim: the admin's own, local names and IP addresses. */
+function isReservedHost(domain: string, context?: RequestContext) {
+  const own = [process.env.APP_URL, process.env.API_BASE_URL]
+    .map((url) => {
+      try {
+        return url ? new URL(url).hostname.toLowerCase() : '';
+      } catch {
+        return '';
+      }
+    })
+    .filter(Boolean);
+  const current = String(context?.host ?? '')
+    .replace(/:\d+$/, '')
+    .toLowerCase();
+  return (
+    domain === 'localhost' ||
+    domain.endsWith('.localhost') ||
+    /^[0-9.]+$/.test(domain) ||
+    domain.includes(':') ||
+    domain === current ||
+    own.includes(domain)
+  );
 }
 
 interface CollectionFieldInfo {
@@ -166,18 +197,18 @@ export class PluginWebsiteBuilderServer extends Plugin {
           };
         }),
         collections: this.wrap(async (ctx) => {
-          ctx.body = this.listCollections();
+          ctx.body = this.listCollections(ctx);
         }),
         loadBlock: this.wrap(async (ctx) => {
-          ctx.body = await this.loadBlock(this.values(ctx));
+          ctx.body = await this.loadBlock(this.values(ctx), ctx);
         }),
         publish: this.wrap(async (ctx) => {
-          ctx.body = await this.publish(this.values(ctx));
+          ctx.body = await this.publish(this.values(ctx), ctx);
         }),
         createSite: this.wrap(async (ctx) => {
           const values = this.values(ctx);
           const template = starterTemplate(String(values.starter || 'blank'), this.registry);
-          ctx.body = await this.importTemplate(template, values);
+          ctx.body = await this.importTemplate(template, values, ctx);
         }),
         exportSite: this.wrap(async (ctx) => {
           ctx.body = await this.exportSite(Number(ctx.action.params.filterByTk));
@@ -189,7 +220,7 @@ export class PluginWebsiteBuilderServer extends Plugin {
         importSite: this.wrap(async (ctx) => {
           const values = this.values(ctx);
           const template = validateTemplate(values.template, this.registry);
-          ctx.body = await this.importTemplate(template, values);
+          ctx.body = await this.importTemplate(template, values, ctx);
         }),
       },
     });
@@ -234,11 +265,52 @@ export class PluginWebsiteBuilderServer extends Plugin {
   }
 
   /** Collections and fields a site may show or write, for the editor's pickers. */
-  private listCollections() {
+  /**
+   * Throw unless the user's roles may perform each use (list records, create a record). Without roles the write comes
+   * from the system (migrations, tests), not from a request, and is allowed.
+   */
+  private checkUses(
+    context: RequestContext | undefined,
+    uses: CollectionUse[],
+    fail: (key: string, params: PlainObject) => never,
+  ) {
+    const roles = context?.state?.currentRoles;
+    if (!roles) {
+      return;
+    }
+    for (const use of uses) {
+      if (!readableCollection(this.db, use.collection)) {
+        fail('The collection {{collection}} cannot be used on a website', { collection: use.collection });
+      }
+      if (!this.roleAllows(roles, use.collection, use.action)) {
+        fail(
+          use.action === 'create'
+            ? 'Your role cannot create records in {{collection}}, so you cannot use it for a website form'
+            : 'Your role cannot read all records of {{collection}}, so you cannot show them on a website',
+          { collection: use.collection },
+        );
+      }
+    }
+  }
+
+  /**
+   * Whether the roles may perform the action on every record. A permission limited to some records (a data scope such
+   * as "own records") does not count: a public page would show or accept records outside that scope.
+   */
+  private roleAllows(roles: string[], resource: string, action: string) {
+    const result = this.app.acl.can({ roles: [...roles], resource, action });
+    return !!result && !(result.params as { filter?: unknown } | undefined)?.filter;
+  }
+
+  private listCollections(ctx: Context) {
     const result: { name: string; title: string; fields: CollectionFieldInfo[] }[] = [];
     for (const collection of this.db.collections.values()) {
       const name = collection.name;
       if (!readableCollection(this.db, name) || name.startsWith('website')) {
+        continue;
+      }
+      const roles = (ctx.state as RequestContext['state'])?.currentRoles ?? [];
+      if (!this.roleAllows(roles, name, 'list')) {
         continue;
       }
       const options = collection.options as { title?: string; hidden?: boolean; dataCategory?: string };
@@ -278,12 +350,20 @@ export class PluginWebsiteBuilderServer extends Plugin {
   }
 
   /** Run a block's `load` for the editor preview. */
-  private async loadBlock(values: PlainObject) {
+  private async loadBlock(values: PlainObject, ctx: Context) {
     const block = isPlainObject(values.block) ? values.block : {};
     const definition = this.registry.get(String(block.type || ''));
     if (!definition?.load) {
       return null;
     }
+    const node = { type: definition.type, props: isPlainObject(block.props) ? block.props : {} };
+    this.checkUses(
+      ctx as unknown as RequestContext,
+      collectionUses(this.registry, { root: {}, content: [node] }),
+      (key, params) => {
+        throw new WebsiteError(403, key, params);
+      },
+    );
     const site = await this.db.getRepository(COLLECTION_SITES).findOne({ filterByTk: Number(values.siteId) });
     if (!site) {
       throw new WebsiteError(404, 'Site not found');
@@ -311,7 +391,8 @@ export class PluginWebsiteBuilderServer extends Plugin {
     }
   }
 
-  private async publish(values: PlainObject) {
+  private async publish(values: PlainObject, ctx: Context) {
+    const context = { context: ctx };
     if (values.pageId !== undefined) {
       const repo = this.db.getRepository(COLLECTION_PAGES);
       const page = await repo.findOne({ filterByTk: Number(values.pageId) });
@@ -319,7 +400,7 @@ export class PluginWebsiteBuilderServer extends Plugin {
         throw new WebsiteError(404, 'Page not found');
       }
       const draft = this.registry.migrateDocument(page.get('draft') as PageDocument);
-      await page.update({ published: draft, draft, status: 'published', publishedAt: new Date() });
+      await page.update({ published: draft, draft, status: 'published', publishedAt: new Date() }, context);
       return { ok: true };
     }
     const part = values.part === 'footer' ? 'footer' : values.part === 'header' ? 'header' : null;
@@ -331,7 +412,7 @@ export class PluginWebsiteBuilderServer extends Plugin {
       throw new WebsiteError(404, 'Site not found');
     }
     const draft = this.registry.migrateDocument(site.get(`${part}Draft`) as PageDocument);
-    await site.update({ [part]: draft, [`${part}Draft`]: draft });
+    await site.update({ [part]: draft, [`${part}Draft`]: draft }, context);
     return { ok: true };
   }
 
@@ -365,7 +446,7 @@ export class PluginWebsiteBuilderServer extends Plugin {
   }
 
   /** Create a site from a template. Pages are created as drafts and links between them are rewired. */
-  private async importTemplate(template: SiteTemplate, values: PlainObject) {
+  private async importTemplate(template: SiteTemplate, values: PlainObject, ctx: Context) {
     const title = String(values.title || template.site.title || '').trim();
     const slug = String(values.slug || '').trim();
     if (!title) {
@@ -376,6 +457,8 @@ export class PluginWebsiteBuilderServer extends Plugin {
     }
     const publish = values.publish === true;
     return this.db.sequelize.transaction(async (transaction) => {
+      // A variable, not a literal: Sequelize's option types do not declare `context`, which NocoBase hooks read.
+      const options = { transaction, context: ctx };
       const sites = this.db.getRepository(COLLECTION_SITES);
       const pagesRepo = this.db.getRepository(COLLECTION_PAGES);
       const site = await sites.create({
@@ -388,6 +471,7 @@ export class PluginWebsiteBuilderServer extends Plugin {
           seo: template.site.seo ?? {},
         },
         transaction,
+        context: ctx,
       });
       const siteId = site.get('id') as number;
       const idMap = new Map<number, number>();
@@ -404,6 +488,7 @@ export class PluginWebsiteBuilderServer extends Plugin {
             sort: index + 1,
           },
           transaction,
+          context: ctx,
         });
         idMap.set(page.ref, row.get('id') as number);
         created.push(row);
@@ -415,7 +500,7 @@ export class PluginWebsiteBuilderServer extends Plugin {
           publish
             ? { draft: document, published: document, status: 'published', publishedAt: new Date() }
             : { draft: document },
-          { transaction },
+          options,
         );
       }
       const header = this.registry.migrateDocument(remapPageRefs(template.site.header, this.registry, map));
@@ -427,7 +512,7 @@ export class PluginWebsiteBuilderServer extends Plugin {
           ...(publish ? { header, footer } : {}),
           homePageId: map(template.site.homePageRef),
         },
-        { transaction },
+        options,
       );
       return { id: siteId, slug };
     });
@@ -436,9 +521,9 @@ export class PluginWebsiteBuilderServer extends Plugin {
   private validateRecords() {
     const translate = (options: HookOptions, key: string, params: PlainObject = {}) =>
       options.context?.t ? options.context.t(key, { ns: NAMESPACE, ...params }) : key;
-    const fail = (options: HookOptions, key: string, params: PlainObject = {}) => {
+    const fail = (options: HookOptions, key: string, params: PlainObject = {}, status = 400): never => {
       const error = new Error(translate(options, key, params)) as Error & { status: number };
-      error.status = 400;
+      error.status = status;
       throw error;
     };
 
@@ -455,6 +540,9 @@ export class PluginWebsiteBuilderServer extends Plugin {
           if (!DOMAIN_PATTERN.test(domain)) {
             fail(options, 'Invalid domain: {{domain}}', { domain });
           }
+          if (isReservedHost(domain, options.context)) {
+            fail(options, 'The domain {{domain}} belongs to this app and cannot be used for a site', { domain });
+          }
         }
         const others = await this.db.getRepository(COLLECTION_SITES).find({
           filter: site.get('id') ? { id: { $ne: site.get('id') } } : {},
@@ -470,12 +558,27 @@ export class PluginWebsiteBuilderServer extends Plugin {
         }
         site.set('domains', domains);
       }
+      if (site.changed('header') || site.changed('footer')) {
+        const uses = [
+          ...collectionUses(this.registry, site.get('header') as PageDocument | null),
+          ...collectionUses(this.registry, site.get('footer') as PageDocument | null),
+        ];
+        this.checkUses(options.context, uses, (key, params) => fail(options, key, params, 403));
+      }
     });
     const invalidate = () => this.siteServer?.invalidate();
     this.db.on(`${COLLECTION_SITES}.afterSave`, invalidate);
     this.db.on(`${COLLECTION_SITES}.afterDestroy`, invalidate);
 
     this.db.on(`${COLLECTION_PAGES}.beforeSave`, async (page: Model, options: HookOptions) => {
+      if (page.changed('published') || page.changed('recordCollection')) {
+        const recordCollection = String(page.get('recordCollection') ?? '');
+        const uses: CollectionUse[] = [
+          ...collectionUses(this.registry, page.get('published') as PageDocument | null),
+          ...(recordCollection ? [{ collection: recordCollection, action: 'list' as const }] : []),
+        ];
+        this.checkUses(options.context, uses, (key, params) => fail(options, key, params, 403));
+      }
       if (page.changed('published') || page.changed('draft')) {
         const published = page.get('status') === 'published';
         const draft = page.get('draft') as PageDocument | null;

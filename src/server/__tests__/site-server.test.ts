@@ -108,6 +108,9 @@ describe('website server', () => {
       ],
     });
     await app.db.sync();
+    // Collections made in the UI are registered with the ACL's role strategies; these test collections are not.
+    app.acl.appendStrategyResource('products');
+    app.acl.appendStrategyResource('enquiries');
     adminAgent = await app.agent().login(1);
 
     const res = await admin()
@@ -216,6 +219,73 @@ describe('website server', () => {
       .resource('websitePages')
       .create({ values: { siteId, title: 'P', path: 'no-slash' } });
     expect(badPath.status).toBe(400);
+  });
+
+  it('refuses domains that belong to the app itself', async () => {
+    const saved = process.env.APP_URL;
+    process.env.APP_URL = 'https://admin.example.com';
+    try {
+      for (const domain of ['localhost', 'admin.example.com']) {
+        const res = await admin()
+          .resource('websiteSites')
+          .update({ filterByTk: siteId, values: { domains: [domain] } });
+        expect(res.status).toBe(400);
+      }
+    } finally {
+      process.env.APP_URL = saved;
+    }
+  });
+
+  describe('collection access of the publisher', () => {
+    const productList = { type: 'CollectionList', props: { id: 'l', collection: 'products', titleField: 'title' } };
+    let editor: typeof adminAgent;
+    let pageId: number;
+
+    beforeEach(async () => {
+      await app.db.getRepository('roles').create({
+        values: { name: 'siteEditor', snippets: ['pm.website-builder'], strategy: { actions: [] } },
+      });
+      const user = await app.db
+        .getRepository('users')
+        .create({ values: { username: 'site-editor', roles: ['siteEditor'] } });
+      editor = await app.agent().login(user, 'siteEditor');
+      const page = await pageByPath('/services');
+      pageId = page.get('id') as number;
+      await page.update({ draft: { root: {}, content: [productList] } });
+    });
+
+    it('refuses to publish records the role cannot read', async () => {
+      const publish = await editor.resource('websiteBuilder').publish({ values: { pageId } });
+      expect(publish.status).toBe(403);
+      const direct = await editor.resource('websitePages').update({
+        filterByTk: pageId,
+        values: { published: { root: {}, content: [productList] } },
+      });
+      expect(direct.status).toBe(403);
+      const preview = await editor.resource('websiteBuilder').loadBlock({ values: { pageId, block: productList } });
+      expect(preview.status).toBe(403);
+      const collections = await editor.resource('websiteBuilder').collections();
+      expect(collections.body.data.map((c: { name: string }) => c.name)).not.toContain('products');
+    });
+
+    it('refuses forms that save into a collection the role cannot write', async () => {
+      const page = await pageByPath('/services');
+      await page.update({
+        draft: { root: {}, content: [{ type: 'Form', props: { id: 'f', collection: 'enquiries', fields: [] } }] },
+      });
+      const publish = await editor.resource('websiteBuilder').publish({ values: { pageId } });
+      expect(publish.status).toBe(403);
+    });
+
+    it('publishes once the role may read the collection', async () => {
+      await app.db
+        .getRepository('roles')
+        .update({ filterByTk: 'siteEditor', values: { strategy: { actions: ['view'] } } });
+      const publish = await editor.resource('websiteBuilder').publish({ values: { pageId } });
+      expect(publish.status).toBe(200);
+      const collections = await editor.resource('websiteBuilder').collections();
+      expect(collections.body.data.map((c: { name: string }) => c.name)).toContain('products');
+    });
   });
 
   it('keeps admin actions away from anonymous visitors', async () => {

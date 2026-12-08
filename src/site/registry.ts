@@ -139,6 +139,27 @@ export function walkDocument(document: PageDocument | null | undefined, visit: (
   walk(doc.content);
 }
 
+export interface CollectionUse {
+  collection: string;
+  /** The NocoBase action a visitor effectively performs: list records or create one. */
+  action: 'list' | 'create';
+}
+
+/** The collections a document's blocks read or write, as their collection fields declare. */
+export function collectionUses(registry: BlockRegistry, document: PageDocument | null | undefined): CollectionUse[] {
+  const uses: CollectionUse[] = [];
+  walkDocument(document, (node) => {
+    const definition = registry.get(node.type);
+    for (const [name, field] of Object.entries(definition?.fields ?? {})) {
+      const value = node.props?.[name];
+      if (field.type === 'collection' && typeof value === 'string' && value) {
+        uses.push({ collection: value, action: field.access === 'write' ? 'create' : 'list' });
+      }
+    }
+  });
+  return uses;
+}
+
 /** Find a block by id anywhere in a document. */
 export function findBlock(document: PageDocument | null | undefined, id: string) {
   let found: BlockNode | null = null;

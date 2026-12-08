@@ -2,12 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { registerCoreBlocks } from '../../site/blocks';
 import { buildFilter, pageParam } from '../../site/blocks/data';
 import { fillPath, resolveLink, safeImageUrl, safeUrl } from '../../site/links';
-import { BlockRegistry, findBlock, walkDocument } from '../../site/registry';
+import { BlockRegistry, collectionUses, findBlock, walkDocument } from '../../site/registry';
 import { sanitizeRichText } from '../../site/sanitize';
 import { DEFAULT_THEME, googleFontsUrl, normalizeTheme, themeCss } from '../../site/theme';
 import type { PageDocument } from '../../site/types';
 import { FormTokens, RateLimiter } from '../forms';
-import { findPage, matchPath } from '../site-server';
+import { clientAddress, findPage, matchPath } from '../site-server';
 import { remapPageRefs } from '../templates';
 
 function registry() {
@@ -185,6 +185,41 @@ describe('form tokens and rate limits', () => {
     expect(limiter.allow('a', 20)).toBe(false);
     expect(limiter.allow('b', 20)).toBe(true);
     expect(limiter.allow('a', 1500)).toBe(true);
+  });
+
+  it('only believes X-Forwarded-For from a local proxy, and only its last entry', () => {
+    const from = (remoteAddress: string, forwarded?: string) =>
+      clientAddress({
+        socket: { remoteAddress } as never,
+        headers: forwarded ? { 'x-forwarded-for': forwarded } : {},
+      });
+    expect(from('203.0.113.5', '1.2.3.4')).toBe('203.0.113.5');
+    expect(from('127.0.0.1', 'spoofed, 198.51.100.7')).toBe('198.51.100.7');
+    expect(from('::ffff:10.0.0.2', '198.51.100.7')).toBe('198.51.100.7');
+    expect(from('127.0.0.1')).toBe('127.0.0.1');
+  });
+});
+
+describe('collection uses', () => {
+  it('lists the collections a document reads and writes', () => {
+    const uses = collectionUses(registry(), {
+      root: {},
+      content: [
+        {
+          type: 'Section',
+          props: { id: 's', content: [{ type: 'Form', props: { id: 'f', collection: 'enquiries' } }] },
+        },
+        { type: 'CollectionList', props: { id: 'l', collection: 'products' } },
+        { type: 'CollectionList', props: { id: 'empty', collection: '' } },
+      ],
+    });
+    expect(uses).toEqual(
+      expect.arrayContaining([
+        { collection: 'enquiries', action: 'create' },
+        { collection: 'products', action: 'list' },
+      ]),
+    );
+    expect(uses).toHaveLength(2);
   });
 });
 

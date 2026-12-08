@@ -119,7 +119,7 @@ export const Form: BlockDefinition<FormProps> = {
   category: 'forms',
   fields: {
     ...sectionHeadFields,
-    collection: { type: 'collection', label: 'Save submissions to collection' },
+    collection: { type: 'collection', label: 'Save submissions to collection', access: 'write' },
     fields: {
       type: 'array',
       label: 'Fields',

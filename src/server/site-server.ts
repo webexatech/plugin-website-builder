@@ -12,6 +12,36 @@ import { MediaSigner } from './media';
 import { findPageRecord, findRecords, type FileUrl } from './records';
 import { escapeHtml, renderPage, SeoSettings, SiteSeo } from './render-page';
 
+/** Loopback and private networks: where a reverse proxy in front of NocoBase connects from. */
+function isProxyAddress(address: string) {
+  const ip = address.replace(/^::ffff:/, '');
+  return (
+    ip === '::1' ||
+    /^127\./.test(ip) ||
+    /^10\./.test(ip) ||
+    /^192\.168\./.test(ip) ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(ip) ||
+    /^f[cd][0-9a-f]{2}:/i.test(ip)
+  );
+}
+
+/**
+ * The visitor's address for rate limiting. X-Forwarded-For is only believed when the connection comes from a proxy on
+ * this machine or a private network, and then only its last entry, the one that proxy added; earlier entries are
+ * whatever the client sent.
+ */
+export function clientAddress(req: Pick<IncomingMessage, 'headers' | 'socket'>) {
+  const peer = req.socket.remoteAddress ?? '';
+  if (!isProxyAddress(peer)) {
+    return peer;
+  }
+  const forwarded = String(req.headers['x-forwarded-for'] ?? '')
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+  return forwarded[forwarded.length - 1] || peer;
+}
+
 const MAX_BODY_BYTES = 64 * 1024;
 /** Paths a custom domain still passes to NocoBase: API, uploaded files, plugin assets and websockets. */
 const DOMAIN_PASSTHROUGH = /^\/(?:api|storage|static|files|ws|adapters|__umi)(?:\/|$)/;
@@ -508,12 +538,7 @@ export class SiteServer {
     const definition = this.options.registry.get('Form');
     const props = { ...(definition?.defaultProps ?? {}), ...block.props } as unknown as FormProps;
 
-    const ip =
-      String(req.headers['x-forwarded-for'] ?? '')
-        .split(',')[0]
-        .trim() ||
-      req.socket.remoteAddress ||
-      '';
+    const ip = clientAddress(req);
     if (!this.limiter.allow(`${ip}:${resolved.site.id}`)) {
       return { blockId, status: 'error', errors: { _form: t('Too many submissions. Please try again later.') } };
     }

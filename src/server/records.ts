@@ -29,11 +29,21 @@ export interface ReadableField {
 /** Public URL of a file of a file collection (see media.ts). */
 export type FileUrl = (collection: string, id: string) => string;
 
+/**
+ * A collection a website may use. Denied: the blocked list, hidden and system collections, and file collections (files
+ * reach a site only as images of records, through signed links). Whether the publisher's role may read it is checked
+ * when publishing.
+ */
 export function readableCollection(db: Database, name: string) {
   if (!name || BLOCKED_COLLECTIONS.has(name)) {
     return null;
   }
-  return db.getCollection(name) ?? null;
+  const collection = db.getCollection(name);
+  const options = collection?.options as { hidden?: boolean; dataCategory?: string; template?: string } | undefined;
+  if (!collection || options?.hidden || options?.dataCategory === 'system' || isFileCollection(db, name)) {
+    return null;
+  }
+  return collection;
 }
 
 /** Check a field may be read by a public page and say whether it is an association. */

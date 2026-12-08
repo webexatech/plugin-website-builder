@@ -42,7 +42,15 @@ export type FieldDef =
   | { type: 'image'; label?: string }
   | { type: 'color'; label?: string }
   | { type: 'page'; label?: string }
-  | { type: 'collection'; label?: string }
+  | {
+      type: 'collection';
+      label?: string;
+      /**
+       * What the block does with the collection: shows its records ("read", the default) or adds records ("write").
+       * Only someone whose role may do the same can publish the block.
+       */
+      access?: 'read' | 'write';
+    }
   /** A field of the collection named by another prop, or of the page's record collection when `collectionProp` is `$record`. */
   | { type: 'collectionField'; label?: string; collectionProp: string }
   | {
