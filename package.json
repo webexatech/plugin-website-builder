@@ -4,7 +4,7 @@
   "displayName.zh-CN": "网站构建器",
   "description": "Build public websites inside NocoBase with a drag-and-drop editor: multiple sites, custom domains, themes, marketing sections, collection-driven pages and forms that save into collections. Pages are rendered on the server, fast and search-engine friendly.",
   "description.zh-CN": "在 NocoBase 中通过拖拽编辑器构建公开网站：支持多站点、自定义域名、主题、营销区块、基于数据表的页面，以及提交到数据表的表单。页面由服务端渲染，加载快且利于搜索引擎收录。",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "license": "Apache-2.0",
   "author": "Webexa Technologies LLP",
   "homepage": "https://github.com/webexatech/plugin-website-builder#readme",

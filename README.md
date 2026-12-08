@@ -159,7 +159,7 @@ In development, the client dev server (port 13000) only forwards `/api`, so open
 - Rich text is sanitized on the server with a fixed allowlist. Links and image URLs must be `http(s)`, `mailto`, `tel` or site-relative.
 - Pages are served with a strict Content Security Policy (`script-src 'none'`).
 - Admin actions use the ACL snippet `pm.website-builder`. Give it to the roles that may manage websites.
-- Publishing makes data public, so it follows the publisher's own permissions: a page, header or footer that lists records of a collection can only be published by a role that may view all its records (no data scope such as "own records"), and a form only by a role that may create records in its collection. The editor only offers collections the user may view.
+- Publishing makes data public, so it follows the publisher's own permissions: a page, header or footer that lists records of a collection can only be published by a role that may view all its records and fields (no data scope such as "own records", no field limits), and a form only by a role that may create records in its collection with no field limits. The editor only offers collections the user may view.
 - Custom domains cannot be `localhost`, an IP address, or the app's own host name (the admin's address, `APP_URL` or `API_BASE_URL`).
 - Form rate limits use the visitor's address. `X-Forwarded-For` is only trusted when the request comes from a proxy on the same machine or a private network, and only its last entry is used, so put NocoBase behind exactly one proxy that appends that header.
 

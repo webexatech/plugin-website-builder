@@ -294,12 +294,14 @@ export class PluginWebsiteBuilderServer extends Plugin {
   }
 
   /**
-   * Whether the roles may perform the action on every record. A permission limited to some records (a data scope such
-   * as "own records") does not count: a public page would show or accept records outside that scope.
+   * Whether the roles may perform the action on every record and every field. A permission limited to some records (a
+   * data scope such as "own records") or to some fields does not count: a public page would show or accept data outside
+   * that limit.
    */
   private roleAllows(roles: string[], resource: string, action: string) {
     const result = this.app.acl.can({ roles: [...roles], resource, action });
-    return !!result && !(result.params as { filter?: unknown } | undefined)?.filter;
+    const params = result?.params as { filter?: unknown; fields?: unknown[]; whitelist?: unknown[] } | undefined;
+    return !!result && !params?.filter && !params?.fields?.length && !params?.whitelist?.length;
   }
 
   private listCollections(ctx: Context) {
